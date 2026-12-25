@@ -31,3 +31,22 @@ target_link_libraries(IcecastStreamer PRIVATE
     PkgConfig::OGG
     PkgConfig::VORBIS
 )
+
+# Native Linux packages install only PipeCast and its desktop entry.
+# Runtime library dependencies are resolved by each distribution.
+set_target_properties(IcecastStreamer PROPERTIES OUTPUT_NAME pipecast)
+install(TARGETS IcecastStreamer RUNTIME DESTINATION bin)
+install(FILES packaging/pipecast.desktop DESTINATION share/applications)
+set(CPACK_PACKAGE_NAME "pipecast")
+set(CPACK_PACKAGE_VERSION "0.1.0")
+set(CPACK_PACKAGE_CONTACT "PipeCast maintainers <radio0but@users.noreply.github.com>")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "PipeWire stereo audio streaming to Icecast")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/radio0but/PipeCast")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "pipewire")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_RPM_PACKAGE_LICENSE "Unspecified")
+set(CPACK_RPM_PACKAGE_REQUIRES "pipewire")
+set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
+include(CPack)

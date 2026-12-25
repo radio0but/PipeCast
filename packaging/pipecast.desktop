@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PipeCast
+Comment=Stream stereo audio from PipeWire to Icecast
+Exec=pipecast
+Icon=audio-card
+Terminal=false
+Categories=AudioVideo;Audio;

@@ -1,0 +1,59 @@
+name: Linux builds and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: ubuntu-22.04
+            image: ubuntu:22.04
+          - distro: ubuntu-24.04
+            image: ubuntu:24.04
+          - distro: debian-13
+            image: debian:13
+          - distro: fedora
+            image: fedora:latest
+          - distro: arch
+            image: archlinux:base-devel
+          - distro: opensuse-tumbleweed
+            image: opensuse/tumbleweed:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, package and test in distribution container
+        run: |
+          mkdir -p dist
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/out" "${{ matrix.image }}" bash /src/packaging/build-linux.sh "${{ matrix.distro }}"
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pipecast-${{ matrix.distro }}
+          path: dist/*
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pipecast-*
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS
+      - name: Publish development preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "PipeCast $GITHUB_REF_NAME — Linux preview" --notes "First functional Linux preview. Native x86_64 packages and matching tar.gz archives for Debian, Ubuntu, Fedora, Arch and openSUSE. Requires PipeWire. Each build is compiled, installed and smoke-tested in its own distribution container. Longer real-world broadcasts still need testing." dist/*

@@ -1,0 +1,14 @@
+pkgname=pipecast
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='PipeWire stereo audio streaming to Icecast'
+arch=('x86_64')
+url='https://github.com/radio0but/PipeCast'
+# The upstream repository currently does not declare a license.
+license=('custom:Unspecified')
+depends=('qt5-base' 'pipewire' 'libpipewire' 'libshout' 'libogg' 'libvorbis')
+options=('!strip')
+package() {
+  install -Dm755 "$startdir/pipecast" "$pkgdir/usr/bin/pipecast"
+  install -Dm644 "$startdir/pipecast.desktop" "$pkgdir/usr/share/applications/pipecast.desktop"
+}

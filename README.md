@@ -7,6 +7,19 @@ particular microphone or audio interface.
 
 ![PipeCast desktop interface, with Icecast connection settings and PipeWire routing options](docs/pipecast-interface.png)
 
+## Download for Linux
+
+See [GitHub Releases](https://github.com/radio0but/PipeCast/releases) for
+prebuilt x86_64 Linux packages when available. Choose the package built for your
+distribution: Debian/Ubuntu (`.deb`), Fedora/openSUSE (`.rpm`), or Arch
+(`.pkg.tar.zst`). Ubuntu-based and Arch-based distributions may use the
+corresponding packages if their runtime libraries are compatible. The matching
+tar.gz archives contain the executable and README; they still require the
+distribution's Qt 5, PipeWire, libshout, Ogg and Vorbis runtime libraries.
+
+PipeCast is Linux-only; PipeWire must be running in your desktop session.
+Other distributions and architectures can build from source below.
+
 ## Build
 
 Requirements: CMake, a C++11 compiler, Qt 5 Widgets, pkg-config, PipeWire,
@@ -20,7 +33,7 @@ mkdir -p build
 cd build
 cmake ..
 cmake --build .
-./IcecastStreamer
+./pipecast
 ```
 
 The build uses pkg-config imported targets instead of hard-coded library paths,
