@@ -1,5 +1,6 @@
 #include <QApplication>
 #include "mainwindow.h"
+#include "streamer.h"
 #include <iostream>
 #include <cstdlib>
 #include <cstring>
@@ -12,5 +13,7 @@ int main(int argc, char *argv[]) {
     MainWindow mainWindow;
     mainWindow.show();
 
-    return app.exec();
+    const int result=app.exec();
+    shutdownStream();
+    return result;
 }

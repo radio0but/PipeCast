@@ -6,6 +6,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
 find_package(Qt5 COMPONENTS Widgets REQUIRED)
 
 
@@ -24,6 +25,7 @@ add_executable(IcecastStreamer
 
 target_link_libraries(IcecastStreamer PRIVATE
     Qt5::Widgets
+    Threads::Threads
     PkgConfig::PIPEWIRE
     PkgConfig::SHOUT
     PkgConfig::OGG

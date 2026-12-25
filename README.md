@@ -1,53 +1,57 @@
-# PipeCast: Streaming Client Application
+# PipeCast
 
-PipeCast is a streaming client designed to capture audio and stream it to an Icecast server. The application provides a user-friendly graphical interface that enables users to input the necessary server details and control the streaming process. Leveraging the Qt framework for GUI, PipeWire for audio capture, and libshout, libvorbis, and libogg for encoding and streaming audio data, the app encompasses an adaptive buffer strategy to manage audio data flow efficiently and implements comprehensive error handling to ensure robust operation.
+PipeCast is a small Linux desktop client for routing PipeWire audio to an Icecast
+server as stereo Ogg/Vorbis. It is intended for recording and live mixing
+workflows where the source is selected in a patchbay rather than tied to a
+particular microphone or audio interface.
 
-## Code Overview
+## Build
 
-### adaptive_buffer.cpp / adaptive_buffer.h
+Requirements: CMake, a C++11 compiler, Qt 5 Widgets, pkg-config, PipeWire,
+libshout, libogg, libvorbis and libvorbisenc development files.
 
-`AdaptiveBuffer` is a class encapsulating a dynamically resizeable buffer to manage audio data. 
+On Debian/Ubuntu:
 
-- `AdaptiveBuffer(size_t initial_size)`: Constructor initializing the buffer with a specified size.
-- `~AdaptiveBuffer()`: Destructor releasing the allocated memory.
-- `resize(size_t new_size)`: Resizes the buffer to the specified new size.
-- `get_data()`: Returns a pointer to the buffer data.
-- `get_size() const`: Returns the current size of the buffer.
+```sh
+sudo apt install build-essential cmake pkg-config qtbase5-dev libpipewire-0.3-dev libshout3-dev libogg-dev libvorbis-dev
+mkdir -p build
+cd build
+cmake ..
+cmake --build .
+./IcecastStreamer
+```
 
-### shout_handler.cpp / shout_handler.h
+The build uses pkg-config imported targets instead of hard-coded library paths,
+so multiarch library directories are supported.
 
-Handles the initialization and communication with the Icecast server using libshout.
+## Stream from your patchbay
 
-- `init_shout(const char *server, const char *port, const char *user, const char *password, const char *mount_point)`: Initializes libshout with the server details.
+1. Enter the Icecast host (without an HTTP scheme), port, source username,
+   password and a mount point beginning with `/`, such as `/pipecast.ogg`.
+   Use a separate mount when testing alongside an existing broadcast.
+2. Click **Start streaming**. By default PipeCast does not connect any audio
+   source automatically. Its PipeWire node exposes two inputs, `PipeCast:input_FL`
+   and `PipeCast:input_FR`.
+3. In qpwgraph, Helvum, or QjackCtl when using PipeWire's JACK compatibility,
+   connect your desired stereo mix outputs to those inputs. The Icecast source
+   connection starts when capture frames arrive. Alternatively, enable automatic
+   connection and optionally enter a PipeWire node name; select monitor capture
+   if you want a sink's monitor ports.
+4. Confirm **Streaming to Icecast** and verify the mount from a listener.
+5. Click **Stop streaming** to finish the Ogg stream and release the connection.
 
-### main.cpp
+The source connection and encoder run on a separate worker, so starting or
+stopping does not run the PipeWire event loop on the Qt GUI thread. Audio is
+negotiated as 48 kHz stereo signed 16-bit PCM and encoded to Ogg/Vorbis. PipeCast
+does not store connection credentials; passwords are masked in the form.
 
-The entry point of the application which creates a QApplication and MainWindow instance, and enters the Qt event loop.
+## Current state
 
-### mainwindow.cpp / mainwindow.h
+This is a functional development preview, not a production-certified live
+broadcast tool. The portable build has been verified on Debian 13 and the
+capture/encoding pipeline on a PipeWire graph with two manually linked silent
+test ports and a separate Icecast mount (decoded Ogg/Vorbis, 48 kHz stereo,
+clean stop). Longer live sessions, reconnect handling, and real audio hardware
+workflows still need sustained testing.
 
-`MainWindow` is a class that sets up the GUI, captures user input, and interacts with the streaming functionality.
-
-- `startStreaming()`: Captures server details from the UI and starts streaming.
-- `stopStreaming()`: Stops the streaming process.
-
-### streamer.cpp / streamer.h
-
-Encapsulates the core streaming functionality.
-
-- `startStream(const char *server, const char *port, const char *user, const char *password, const char *mount_point)`: Initializes the streaming process.
-- `stopStream()`: Halts the streaming process and cleans up resources.
-- `on_process(void *user_data)`: Processes audio data, encodes it, and sends it to the Icecast server.
-- `on_stream_state_changed(void *user_data, enum pw_stream_state old, enum pw_stream_state state, const char *error)`: Handles stream state changes.
-- `registry_event_global(void *data, uint32_t id, uint32_t parent_id, const char* type, uint32_t version, const struct spa_dict *props)`: Handles global objects in the PipeWire registry.
-
-### CMakeLists.txt
-
-Configuration file for building the project using CMake. Specifies dependencies, source files, and linking settings.
-
-## Current State and Contribution
-
-The application is currently in development and is not fully functional yet. We are open to contributions. Feel free to fork the project, make improvements, and submit a pull request.
-
-
-
+Contributions and reproducible bug reports are welcome.

@@ -1,27 +1,22 @@
 #ifndef MAINWINDOW_H
 #define MAINWINDOW_H
-#include <QLineEdit>
-
 #include <QWidget>
-
+class QLineEdit;
+class QCheckBox;
+class QPushButton;
+class QLabel;
 class MainWindow : public QWidget {
     Q_OBJECT
-
 public:
-    MainWindow(QWidget *parent = 0);
-
+    MainWindow(QWidget *parent = nullptr);
 private slots:
     void startStreaming();
     void stopStreaming();
-
+    void refreshStatus();
 private:
-    // Add UI components here, e.g., QLineEdit for user input and QPushButton for actions
-    QLineEdit *serverLineEdit;
-    QLineEdit *portLineEdit;
-    QLineEdit *userLineEdit;
-    QLineEdit *passwordLineEdit;
-    QLineEdit *mountPointLineEdit;  // Add this line
+    QLineEdit *serverLineEdit,*portLineEdit,*userLineEdit,*passwordLineEdit,*mountPointLineEdit,*targetLineEdit;
+    QCheckBox *monitor,*autoConnect;
+    QPushButton *startButton,*stopButton;
+    QLabel *statusLabel;
 };
-
-#endif // MAINWINDOW_H
-
+#endif

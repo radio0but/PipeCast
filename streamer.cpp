@@ -1,396 +1,248 @@
-extern "C" {
-    #include <vorbis/vorbisenc.h>
-    #include <pipewire/pipewire.h>
-    #include <shout/shout.h>
-}
-#include <memory>
 #include "streamer.h"
 #include "shout_handler.h"
-#include "adaptive_buffer.h"
-#include <iostream>
-#include <cstdlib>
-#include <algorithm>
-#include <spa/pod/builder.h>
-#include <pipewire/extensions/metadata.h>
+#include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
-#include <spa/param/param.h>
-#include <pipewire/core.h>
+#include <vorbis/vorbisenc.h>
+#include <ogg/ogg.h>
+#include <atomic>
+#include <cerrno>
+#include <stdexcept>
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <mutex>
+#include <random>
+#include <thread>
+#include <vector>
 
+namespace {
+constexpr uint32_t RATE = 48000, CHANNELS = 2;
+constexpr size_t FRAME_BYTES = CHANNELS * sizeof(int16_t);
+constexpr size_t MAX_BYTES = RATE * FRAME_BYTES * 2;
+std::atomic<bool> running{false}, stop_requested{false};
+std::mutex status_mutex, worker_mutex;
+std::thread worker;
+std::string status = "Stopped";
 
-// Declare the function registry_event_global before its first usage
-void registry_event_global(void *data, uint32_t id, uint32_t parent_id, const char* type, uint32_t version, const struct spa_dict *props);
-// in shout_handler.h or shout_handler.cpp
-extern shout_t *shout_stream;
-// Variables and constants for Vorbis encoding
-static ogg_stream_state os; 
-static ogg_page         og; 
-static ogg_packet       op; 
-
-static vorbis_info      vi; 
-static vorbis_comment   vc; 
-static vorbis_dsp_state vd; 
-static vorbis_block     vb; 
-static pw_main_loop *pipewire_loop;
-static pw_core *core;
-static pw_stream *stream;
-static pw_context *context;
-
-#define READ 1024
-
-#define MAX_BUFFER_SIZE 4194304  // or whatever maximum size you'd like
-#define MIN_BUFFER_SIZE 8192   // or whatever minimum size you'd like
-
-signed char readbuffer[READ*4+44]; 
-  // Default value
-static struct spa_hook stream_listener;
-
-static struct spa_hook core_event_listener;
-static uint32_t virtualSourceNodeId = PW_ID_ANY;
-static uint32_t n_channels = 2;  // default to stereo, but you can later modify this
-
-static void on_stream_state_changed(void *user_data, enum pw_stream_state old, enum pw_stream_state state, const char *error);
-static void on_process(void *user_data);
-extern int init_shout(const char *server, const char *port, const char *user, const char *password, const char *mount_point);
-static const struct spa_pod *global_format = NULL;
-
-// Definition of format_changed callback
-/* static void on_format_changed(void *user_data, const struct spa_pod *format) {
-    global_format = format;
-} */
-
-// Your pw_stream_events structure
-
-void print_audio_snippet(signed char *data, size_t size) {
-    std::cout << "Audio Data Snippet: ";
-    for (size_t i = 0; i < std::min(size_t(10), size); i++) {
-        std::cout << static_cast<int>(data[i]) << " ";
-    }
-    std::cout << "..." << std::endl;
-}
-static void on_param_changed(void *user_data, uint32_t id, const struct spa_pod *param) {
-    if (id == SPA_PARAM_Format) {
-        global_format = param;
-        std::cout << "on_param_changed: global_format set." << std::endl;
-    } else {
-        std::cout << "on_param_changed: id is not SPA_PARAM_Format." << std::endl;
-    }
+void update_status(const std::string &s) {
+    std::lock_guard<std::mutex> lock(status_mutex);
+    if (status != s) { status = s; std::cerr << "PipeCast: " << s << '\n'; }
 }
 
-static const pw_registry_events registry_events = {
-    PW_VERSION_REGISTRY_EVENTS,
-    .global = registry_event_global
-};
-static const pw_stream_events stream_events = {
-    PW_VERSION_STREAM_EVENTS,
-    .state_changed = on_stream_state_changed,
-    .param_changed = on_param_changed,  // Changed from .format_changed = on_format_changed
-    .process = on_process
-};
-
-
-uint32_t create_pipe_cast_node(pw_core *core) {
-    uint8_t buffer[1024];
-
-    struct pw_properties *props;
-    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
-    const struct spa_pod *params[1];
-    char node_name[] = "PipeCast";
-
-    props = pw_properties_new(
-        PW_KEY_MEDIA_TYPE, "Audio",
-        PW_KEY_MEDIA_CATEGORY, "Capture",
-        PW_KEY_MEDIA_ROLE, "Music",
-        PW_KEY_NODE_NAME, node_name,
-        PW_KEY_NODE_DESCRIPTION, "PipeCast Audio Streaming",
-        NULL);
-
-    params[0] = (struct spa_pod*)spa_pod_builder_add_object(
-        &b,
-        SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
-        SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_audio),
-        SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-        SPA_FORMAT_AUDIO_format, SPA_POD_Id(SPA_AUDIO_FORMAT_S16),
-        SPA_FORMAT_AUDIO_channels, SPA_POD_Int(n_channels));
-
-    pw_stream_connect(stream, PW_DIRECTION_INPUT, PW_ID_ANY, PW_STREAM_FLAG_MAP_BUFFERS, params, 1);
-
-    // Let the main loop run for a bit to process events.
-    pw_main_loop_run(pipewire_loop);
-
-    // Note: The node_id is captured by the core event listener on_core_global.
-    // So you don't need to return it directly here. It's stored in the virtualSourceNodeId variable.
-    return virtualSourceNodeId;  
-}
-
-
-void startStream(const char *server, const char *port, const char *user, const char *password, const char *mount_point) {
-    std::cout << "Starting Stream..." << std::endl;
-
-    if (init_shout(server, port, user, password, mount_point) < 0) {
-        std::cerr << "Failed to initialize Icecast." << std::endl;
-        return;
+class Encoder {
+    vorbis_info info{};
+    vorbis_comment comment{};
+    vorbis_dsp_state dsp{};
+    vorbis_block block{};
+    ogg_stream_state ogg{};
+    bool have_info=false, have_comment=false, have_dsp=false, have_block=false, have_ogg=false;
+    uint32_t frames_since_flush=0;
+    bool send_page(ogg_page &page) {
+        // libshout returns a status code, not a byte count.
+        return shout_send(shout_stream,page.header,page.header_len)==SHOUTERR_SUCCESS &&
+               shout_send(shout_stream,page.body,page.body_len)==SHOUTERR_SUCCESS;
     }
-
-    std::cout << "Initializing PipeWire..." << std::endl;
-
-    pw_init(NULL, NULL);
-     pipewire_loop = pw_main_loop_new(NULL);
-    if (!pipewire_loop) {
-        std::cerr << "Error initializing PipeWire main loop." << std::endl;
-        return;
-    }
-    
-    context = pw_context_new(pw_main_loop_get_loop(pipewire_loop), NULL, 0);
-    if (!context) {
-        std::cerr << "Error creating PipeWire context." << std::endl;
-        return;
-    }
-
-    core = pw_context_connect(context, NULL, 0);
-    if (!core) {
-        std::cerr << "Error connecting to PipeWire core." << std::endl;
-        return;
-    }
-
-    stream = pw_stream_new(core, "PipeCast Stream", NULL);
-    if (!stream) {
-        std::cerr << "Failed to create PipeWire stream." << std::endl;
-        return;
-    }
-
-    pw_stream_add_listener(stream, &stream_listener, &stream_events, nullptr);
-
-    pw_registry *registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
-    struct spa_hook registry_listener;
-    pw_registry_add_listener(registry, &registry_listener, &registry_events, nullptr);
-
-    uint32_t nodeId = create_pipe_cast_node(core);
-    if (nodeId == PW_ID_ANY) {
-        std::cerr << "Failed to create PipeCast node." << std::endl;
-        return;
-    }
-    pw_stream_connect(stream, PW_DIRECTION_INPUT, nodeId, PW_STREAM_FLAG_MAP_BUFFERS, nullptr, 0);
-    // Initialize Vorbis after connecting the PipeWire stream
-    vorbis_info_init(&vi);
-
-    if (vorbis_encode_init_vbr(&vi, n_channels, 44100, 0.4)) {  // Use n_channels instead of hard-coded value
-        std::cerr << "Failed to initialize Vorbis encoder." << std::endl;
-        return;
-    }
-
-    vorbis_comment_init(&vc);
-    vorbis_comment_add_tag(&vc, "ENCODER", "ChatGPT Streamer");
-
-    vorbis_analysis_init(&vd, &vi);
-    vorbis_block_init(&vd, &vb);
-
-    ogg_stream_init(&os, rand()); // Unique ID using random number
-
-    pw_main_loop_run(pipewire_loop);
-}
-
-
-static void on_process(void *user_data) {
-    std::cout << "Processing stream data..." << std::endl;
-
-    pw_buffer *buf = const_cast<pw_buffer*>(pw_stream_dequeue_buffer(stream));
-    struct spa_buffer *buffer;
-
-    if (!buf) {
-        std::cerr << "Failed to dequeue buffer." << std::endl;
-        return;
-    }
-
-    buffer = buf->buffer;
-
-    uint32_t node_id = pw_stream_get_node_id(stream);
-    if (node_id == PW_ID_ANY) {
-        std::cerr << "Failed to get node id." << std::endl;
-        return;
-    }
-
-    // Check if global_format is non-null before proceeding
-    if (global_format == NULL) {
-        std::cerr << "global_format is NULL." << std::endl;
-        return;
-    }
-    std::cout << "global_format: " << global_format << std::endl;
-    struct spa_audio_info_raw info;
-    if (spa_format_audio_raw_parse(global_format, &info) < 0) {
-        std::cerr << "Failed to parse format." << std::endl;
-        return;
-    }
-
-    uint32_t bytes_per_sample = SPA_AUDIO_FORMAT_IS_PLANAR(info.format) ? info.channels : 1;
-    int num_samples = buffer->datas[0].chunk->size / (info.channels * bytes_per_sample);
-
-
-    // Adjust buffer size based on how full it is
-    
-    if (buffer->datas[0].data && buffer->datas[0].chunk->size > 0) {
-        float buffer_fullness = static_cast<float>(buffer->datas[0].chunk->size) / static_cast<float>(AdaptiveBuffer::adaptive_buffer.get_size());
-        
-        if (buffer_fullness > 0.8f && AdaptiveBuffer::adaptive_buffer.get_size() < MAX_BUFFER_SIZE) {
-            AdaptiveBuffer::adaptive_buffer.resize(AdaptiveBuffer::AdaptiveBuffer::adaptive_buffer.get_size() * 1.5);
-        } else if (buffer_fullness < 0.3f && AdaptiveBuffer::adaptive_buffer.get_size() > MIN_BUFFER_SIZE) {
-           AdaptiveBuffer::adaptive_buffer.resize(AdaptiveBuffer::AdaptiveBuffer::adaptive_buffer.get_size() * 0.5);
-        }
-
-        // Calculate the number of samples.
-        int num_samples = buffer->datas[0].chunk->size / (n_channels * bytes_per_sample);
-
-        float **buffer_vorbis = vorbis_analysis_buffer(&vd, num_samples);
-        // Check for valid number of samples.
-        if (num_samples <= 0) {
-            std::cerr << "Invalid number of samples." << std::endl;
-            return;
-        }
-
-        std::cout << "Buffer Size: " << AdaptiveBuffer::adaptive_buffer.get_size() << " Data Size: " << buffer->datas[0].chunk->size << std::endl;
-        print_audio_snippet((signed char*) buffer->datas[0].data, buffer->datas[0].chunk->size);
-
-        // Getting the PCM data from the PipeWire buffer
-        signed char* pcm_data = (signed char*) buffer->datas[0].data;
-
-        // Assuming 16-bit samples
-        int last_i = 0;
-        for (int i = 0; i < buffer->datas[0].chunk->size/4; i++) {
-            buffer_vorbis[0][i] = ((pcm_data[i*4+1]<<8)|
-                                   (0x00ff&(int)pcm_data[i*4]))/32768.f;
-            buffer_vorbis[1][i] = ((pcm_data[i*4+3]<<8)|
-                                   (0x00ff&(int)pcm_data[i*4+2]))/32768.f;
-            last_i = i;
-        }
-
-        vorbis_analysis_wrote(&vd, last_i);
-        
-        while(vorbis_analysis_blockout(&vd, &vb) == 1) {
-            vorbis_analysis(&vb, &op);
-            vorbis_bitrate_addblock(&vb);
-
-            while(vorbis_bitrate_flushpacket(&vd, &op)) {
-                ogg_stream_packetin(&os, &op);
-
-                while(1) {
-                    int result = ogg_stream_pageout(&os, &og);
-                    if(result==0) break;
-
-                    // Modified code starts here
-                    int ret;
-                    ret = shout_send(shout_stream, og.header, og.header_len);
-                    if (ret != og.header_len) {
-                        std::cerr << "Error sending header data: " << shout_get_error(shout_stream)
-                                << ". Sent " << ret << " bytes out of " << og.header_len << " bytes." << std::endl;
-                    }
-
-                    ret = shout_send(shout_stream, og.body, og.body_len);
-                    if (ret != og.body_len) {
-                        std::cerr << "Error sending body data: " << shout_get_error(shout_stream)
-                                << ". Sent " << ret << " bytes out of " << og.body_len << " bytes." << std::endl;
-                    }
-                }    
+    bool drain(bool flush) {
+        ogg_packet packet{};
+        ogg_page page{};
+        while (vorbis_analysis_blockout(&dsp,&block)==1) {
+            if (vorbis_analysis(&block,nullptr) != 0 || vorbis_bitrate_addblock(&block)!=0) return false;
+            while (vorbis_bitrate_flushpacket(&dsp,&packet)) {
+                if (ogg_stream_packetin(&ogg,&packet)!=0) return false;
+                while (ogg_stream_pageout(&ogg,&page)) if (!send_page(page)) return false;
             }
         }
-        
-        pw_stream_queue_buffer(stream, buf);
+        if (flush) while (ogg_stream_flush(&ogg,&page)) if (!send_page(page)) return false;
+        return true;
     }
-}
-
-
-// On stream state changed event, don't quit the main loop on PAUSED state. It might disrupt the process.
-static void on_stream_state_changed(void *user_data, enum pw_stream_state old, enum pw_stream_state state, const char *error) {
-    switch (state) {
-        case PW_STREAM_STATE_PAUSED:
-            // Handling for paused state if needed
-            break;
-        case PW_STREAM_STATE_ERROR:
-            std::cerr << "Error: " << error << std::endl;
-            pw_main_loop_quit(pipewire_loop);
-            break;
-        default:
-            // Optionally, you might want to log or handle other states here
-            std::cerr << "Stream state changed: " << state << std::endl;
-            break;
+public:
+    ~Encoder() {
+        if (have_ogg) ogg_stream_clear(&ogg);
+        if (have_block) vorbis_block_clear(&block);
+        if (have_dsp) vorbis_dsp_clear(&dsp);
+        if (have_comment) vorbis_comment_clear(&comment);
+        if (have_info) vorbis_info_clear(&info);
     }
-}
-
-
-
-
-
-
-
-
-
-
-// This is the function that will be called for each global object.
-void registry_event_global(void *data, uint32_t id, uint32_t parent_id,
-                           const char* type, uint32_t version, const struct spa_dict *props) {
-    const char *str;
-    std::cout << "Debug: Found object with ID: " << id << " and type: " << type << std::endl;
-    if ((str = spa_dict_lookup(props, PW_KEY_MEDIA_NAME)) && strcmp(str, "PipeCast") == 0) {
-        std::cout << "Debug: Found PipeCast with ID: " << id << std::endl;
-        virtualSourceNodeId = id;
+    bool init() {
+        vorbis_info_init(&info); have_info=true;
+        if (vorbis_encode_init_vbr(&info,CHANNELS,RATE,0.4f)!=0) return false;
+        vorbis_comment_init(&comment); have_comment=true;
+        vorbis_comment_add_tag(&comment,const_cast<char*>("ENCODER"),const_cast<char*>("PipeCast"));
+        if (vorbis_analysis_init(&dsp,&info)!=0) return false;
+        have_dsp=true;
+        if (vorbis_block_init(&dsp,&block)!=0) return false;
+        have_block=true;
+        if (ogg_stream_init(&ogg,static_cast<int>(std::random_device{}()))!=0) return false;
+        have_ogg=true;
+        ogg_packet header{}, comments{}, codebook{};
+        ogg_page page{};
+        if (vorbis_analysis_headerout(&dsp,&comment,&header,&comments,&codebook)!=0) return false;
+        if (ogg_stream_packetin(&ogg,&header)!=0 || ogg_stream_packetin(&ogg,&comments)!=0 ||
+            ogg_stream_packetin(&ogg,&codebook)!=0) return false;
+        while (ogg_stream_flush(&ogg,&page)) if (!send_page(page)) return false;
+        return true;
     }
+    bool write(const std::vector<uint8_t> &bytes) {
+        const auto frames=static_cast<int>(bytes.size()/FRAME_BYTES);
+        if (!frames) return true;
+        float **pcm=vorbis_analysis_buffer(&dsp,frames);
+        if (!pcm) return false;
+        for (int i=0;i<frames;++i) for (unsigned c=0;c<CHANNELS;++c) {
+            const size_t k=static_cast<size_t>(i)*FRAME_BYTES+c*2;
+            const uint16_t raw=static_cast<uint16_t>(bytes[k]) |
+                               static_cast<uint16_t>(bytes[k+1])<<8;
+            const int sample=raw<32768 ? raw : static_cast<int>(raw)-65536;
+            pcm[c][i]=static_cast<float>(sample)/32768.0f;
+        }
+        // Force regular short Ogg pages even for very compressible silence.
+        // This keeps a live listener supplied without waiting on page size.
+        frames_since_flush+=static_cast<uint32_t>(frames);
+        const bool flush=frames_since_flush>=RATE/2;
+        if(flush)frames_since_flush%=RATE/2;
+        return vorbis_analysis_wrote(&dsp,frames)==0 && drain(flush);
+    }
+    bool finish() {return vorbis_analysis_wrote(&dsp,0)==0 && drain(true);}
+};
+
+struct Capture {
+    pw_stream *stream=nullptr;
+    bool format_ready=false, failed=false;
+    std::vector<uint8_t> bytes;
+    Capture() { bytes.reserve(MAX_BYTES); }
+};
+void on_state(void *userdata,pw_stream_state,pw_stream_state state,const char *error) {
+    auto &c=*static_cast<Capture*>(userdata);
+    if (state==PW_STREAM_STATE_ERROR) {
+        c.failed=true; update_status(std::string("PipeWire error: ")+(error?error:"unknown"));
+    } else if (state==PW_STREAM_STATE_PAUSED) update_status("Waiting for audio");
+    else if (state==PW_STREAM_STATE_STREAMING) update_status("Audio connected");
 }
-
-
-
-
-
-
-
-void stopStream() {
-    std::cout << "Stopping Stream..." << std::endl;
-
-    vorbis_analysis_wrote(&vd, 0);
-
-    while(vorbis_analysis_blockout(&vd, &vb) == 1) {
-        vorbis_analysis(&vb, &op);
-        vorbis_bitrate_addblock(&vb);
-
-        while(vorbis_bitrate_flushpacket(&vd, &op)) {
-            ogg_stream_packetin(&os, &op);
-            while(1) {
-                if(ogg_stream_pageout(&os, &og) == 0) {
-                    break;
+void on_format(void *userdata,uint32_t id,const spa_pod *param) {
+    auto &c=*static_cast<Capture*>(userdata);
+    if(id!=SPA_PARAM_Format) return;
+    c.format_ready=false;
+    if(!param) return;
+    spa_audio_info_raw info{};
+    if(spa_format_audio_raw_parse(param,&info)<0 || info.format!=SPA_AUDIO_FORMAT_S16_LE ||
+       info.rate!=RATE || info.channels!=CHANNELS) {
+        c.failed=true; update_status("Unsupported negotiated audio format"); return;
+    }
+    // Copy parsed values, never retain the borrowed SPA parameter pointer.
+    c.format_ready=true;
+}
+void on_process(void *userdata) {
+    auto &c=*static_cast<Capture*>(userdata);
+    pw_buffer *b=pw_stream_dequeue_buffer(c.stream);
+    if(!b) return;
+    // Not a real-time callback: RT_PROCESS is deliberately not requested.
+    // Buffer is always returned to PipeWire, including error/empty paths.
+    if(c.format_ready && b->buffer && b->buffer->n_datas>0) {
+        const auto &d=b->buffer->datas[0];
+        if(d.data && d.chunk && d.maxsize && !(d.chunk->flags&SPA_CHUNK_FLAG_CORRUPTED)) {
+            size_t size=std::min(d.chunk->size,d.maxsize);
+            size-=size%FRAME_BYTES;
+            size_t room=MAX_BYTES-c.bytes.size();
+            size=std::min(size,room-room%FRAME_BYTES);
+            const size_t offset=d.chunk->offset%d.maxsize;
+            const size_t first=std::min(size,static_cast<size_t>(d.maxsize)-offset);
+            const auto *p=static_cast<const uint8_t*>(d.data);
+            if (size) {
+                if(d.chunk->flags&SPA_CHUNK_FLAG_EMPTY) c.bytes.insert(c.bytes.end(),size,0);
+                else {
+                    c.bytes.insert(c.bytes.end(),p+offset,p+offset+first);
+                    c.bytes.insert(c.bytes.end(),p,p+size-first);
                 }
-                int ret;
-                ret = shout_send(shout_stream, og.header, og.header_len);
-                if (ret != SHOUTERR_SUCCESS) {
-                    std::cerr << "Error sending header data: " << shout_get_error(shout_stream) << std::endl;
-                }
-
-                ret = shout_send(shout_stream, og.body, og.body_len);
-                if (ret != SHOUTERR_SUCCESS) {
-                    std::cerr << "Error sending body data: " << shout_get_error(shout_stream) << std::endl;
-                }
-
             }
         }
     }
-
- ogg_stream_clear(&os);
-    vorbis_block_clear(&vb);
-    vorbis_dsp_clear(&vd);
-    vorbis_comment_clear(&vc);
-    vorbis_info_clear(&vi);
-
-    if (shout_stream) {
-        shout_close(shout_stream);
-        shout_free(shout_stream);
-        shout_stream = NULL;
-    }
-
-    // Added PipeWire cleanup
-    pw_stream_destroy(stream);
-    pw_core_disconnect(core);
-    pw_context_destroy(context);
-    pw_main_loop_destroy(pipewire_loop);
-    
-    pw_deinit();  // Deinitialize PipeWire
-
-    // Add any additional cleanup code here if necessary
-
-    pw_main_loop_quit(pipewire_loop);
+    pw_stream_queue_buffer(c.stream,b);
 }
+
+struct Options {std::string host,port,user,password,mount,target; bool monitor,auto_connect;};
+void run_stream(Options options) {
+    pw_main_loop *main_loop=nullptr;
+    Capture capture;
+    bool pw_started=false, shout_started=false, encoder_ready=false;
+    Encoder encoder;
+    bool success=false;
+    try {
+        update_status("Creating PipeWire capture");
+        pw_init(nullptr,nullptr); pw_started=true;
+        main_loop=pw_main_loop_new(nullptr);
+        if(!main_loop) throw std::runtime_error("PipeWire main loop creation failed");
+        auto *loop=pw_main_loop_get_loop(main_loop);
+        pw_stream_events events{};
+        events.version=PW_VERSION_STREAM_EVENTS; events.state_changed=on_state;
+        events.param_changed=on_format; events.process=on_process;
+        auto *props=pw_properties_new(PW_KEY_MEDIA_TYPE,"Audio",PW_KEY_MEDIA_CATEGORY,"Capture",
+              PW_KEY_MEDIA_ROLE,"Music",PW_KEY_NODE_NAME,"PipeCast",PW_KEY_NODE_DESCRIPTION,"PipeCast Icecast capture",nullptr);
+        if(!props) throw std::runtime_error("Could not create PipeWire properties");
+        if(!options.target.empty()) pw_properties_set(props,PW_KEY_TARGET_OBJECT,options.target.c_str());
+        if(options.monitor) pw_properties_set(props,PW_KEY_STREAM_CAPTURE_SINK,"true");
+        pw_properties_set(props,PW_KEY_NODE_AUTOCONNECT,options.auto_connect?"true":"false");
+        pw_properties_set(props,"adapter.auto-port-config","{ mode = dsp monitor = false position = preserve }");
+        capture.stream=pw_stream_new_simple(loop,"PipeCast",props,&events,&capture);
+        if(!capture.stream) throw std::runtime_error("Could not create PipeWire stream");
+        uint8_t buffer[1024];
+        spa_pod_builder builder=SPA_POD_BUILDER_INIT(buffer,sizeof(buffer));
+        spa_audio_info_raw raw{};
+        raw.format=SPA_AUDIO_FORMAT_S16_LE;raw.channels=CHANNELS;raw.rate=RATE;
+        raw.position[0]=SPA_AUDIO_CHANNEL_FL;raw.position[1]=SPA_AUDIO_CHANNEL_FR;
+        const spa_pod *params[]={spa_format_audio_raw_build(&builder,SPA_PARAM_EnumFormat,&raw)};
+        if(pw_stream_connect(capture.stream,PW_DIRECTION_INPUT,PW_ID_ANY,
+              static_cast<pw_stream_flags>(PW_STREAM_FLAG_MAP_BUFFERS|(options.auto_connect?PW_STREAM_FLAG_AUTOCONNECT:0)),params,1)<0)
+            throw std::runtime_error("Could not connect PipeWire capture");
+        update_status("Waiting for audio");
+        pw_loop_enter(loop);
+        while(!stop_requested.load()&&!capture.failed) {
+            int result=pw_loop_iterate(loop,50);
+            if(result<0&&result!=-EINTR) {capture.failed=true;update_status("PipeWire event loop failed");break;}
+            if(!capture.bytes.empty()) {
+                if(!encoder_ready) {
+                    // The patchbay node can wait indefinitely without publishing an empty mount.
+                    update_status("Connecting to Icecast");
+                    shout_init(); shout_started=true;
+                    if(init_shout(options.host.c_str(),options.port.c_str(),options.user.c_str(),options.password.c_str(),options.mount.c_str())<0) {
+                        capture.failed=true;update_status("Icecast connection failed");break;
+                    }
+                    if(!encoder.init()){capture.failed=true;update_status("Ogg/Vorbis header transmission failed");break;}
+                    encoder_ready=true;update_status("Streaming to Icecast");
+                }
+                if(!encoder.write(capture.bytes)){capture.failed=true;update_status("Icecast send failed");break;}
+                capture.bytes.clear();
+            }
+        }
+        pw_loop_leave(loop);
+        success=!capture.failed;
+        // Stop callbacks before encoder shutdown; drain all captured audio.
+        pw_stream_disconnect(capture.stream);
+        if(success && encoder_ready && !capture.bytes.empty()) success=encoder.write(capture.bytes);
+        if(success && encoder_ready)success=encoder.finish();
+        if(!success && !capture.failed)update_status("Icecast finalization failed");
+    } catch(const std::exception &e) {update_status(e.what());}
+    if(capture.stream)pw_stream_destroy(capture.stream);
+    if(main_loop)pw_main_loop_destroy(main_loop);
+    if(pw_started)pw_deinit();
+    if(shout_started){close_shout();shout_shutdown();}
+    if(success)update_status("Stopped");
+    running.store(false);
+}
+}
+
+bool startStream(const char *server,const char *port,const char *user,
+                 const char *password,const char *mount,const char *target,bool monitor,bool auto_connect) {
+    std::lock_guard<std::mutex> lock(worker_mutex);
+    if(running.load())return false;
+    if(worker.joinable())worker.join();
+    stop_requested.store(false);running.store(true);
+    update_status("Starting");
+    try {worker=std::thread(run_stream,Options{server,port,user,password,mount,target?target:"",monitor,auto_connect});}
+    catch(const std::exception &e){running.store(false);update_status(e.what());return false;}
+    return true;
+}
+void stopStream(){if(running.load()){stop_requested.store(true);update_status("Stopping");}}
+void shutdownStream(){std::lock_guard<std::mutex> lock(worker_mutex);stop_requested.store(true);if(worker.joinable())worker.join();}
+bool streamRunning(){return running.load();}
+std::string streamStatus(){std::lock_guard<std::mutex> lock(status_mutex);return status;}

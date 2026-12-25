@@ -1,8 +1,11 @@
 #ifndef STREAMER_H
 #define STREAMER_H
-
-void startStream(const char *server, const char *port, const char *user, const char *password, const char *mount_point);
-
+#include <string>
+bool startStream(const char *server, const char *port, const char *user,
+                 const char *password, const char *mount_point,
+                 const char *target = nullptr, bool capture_monitor = false, bool auto_connect = false);
 void stopStream();
-
-#endif // STREAMER_H
+void shutdownStream();
+bool streamRunning();
+std::string streamStatus();
+#endif
