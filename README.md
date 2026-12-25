@@ -18,6 +18,7 @@ tar.gz archives contain the executable and README; they still require the
 distribution's Qt 5, PipeWire, libshout, Ogg and Vorbis runtime libraries.
 
 PipeCast is Linux-only; PipeWire must be running in your desktop session.
+Preview packages are unsigned; verify the SHA256SUMS published with the release.
 Other distributions and architectures can build from source below.
 
 ## Build

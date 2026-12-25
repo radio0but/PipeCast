@@ -149,8 +149,13 @@ void on_process(void *userdata) {
             const size_t first=std::min(size,static_cast<size_t>(d.maxsize)-offset);
             const auto *p=static_cast<const uint8_t*>(d.data);
             if (size) {
+                // Older PipeWire (including Ubuntu 22.04) does not advertise
+                // the EMPTY flag; capture the buffer normally on those headers.
+#ifdef SPA_CHUNK_FLAG_EMPTY
                 if(d.chunk->flags&SPA_CHUNK_FLAG_EMPTY) c.bytes.insert(c.bytes.end(),size,0);
-                else {
+                else
+#endif
+                {
                     c.bytes.insert(c.bytes.end(),p+offset,p+offset+first);
                     c.bytes.insert(c.bytes.end(),p,p+size-first);
                 }

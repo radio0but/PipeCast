@@ -5,7 +5,7 @@ distro=${1:?distribution}
 case "$distro" in
   ubuntu-24.04|ubuntu-22.04|debian-13)
     apt-get update
-    apt-get install -y --no-install-recommends build-essential cmake pkg-config qtbase5-dev libpipewire-0.3-dev libshout3-dev libogg-dev libvorbis-dev dpkg-dev ca-certificates pipewire
+    apt-get install -y --no-install-recommends build-essential cmake pkg-config qtbase5-dev libpipewire-0.3-dev libshout3-dev libogg-dev libvorbis-dev dpkg-dev file ca-certificates pipewire
     format=DEB ;;
   fedora)
     dnf install -y gcc-c++ cmake make pkgconf-pkg-config qt5-qtbase-devel pipewire-devel libshout-devel libogg-devel libvorbis-devel rpm-build pipewire
@@ -48,7 +48,8 @@ case "$format" in
     package=$(find /tmp/pipecast-pack -maxdepth 1 -name '*.rpm' -print -quit)
     test -n "$package"
     rpm -qpR "$package"
-    rpm -i "$package"
+    # Only the RPM just built in this isolated container is unsigned.
+    rpm --nosignature -i "$package"
     install -m644 "$package" "/out/pipecast-0.1.0-$distro-x86_64.rpm"
     ;;
   ARCH)
