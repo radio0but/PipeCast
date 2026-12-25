@@ -5,6 +5,8 @@ server as stereo Ogg/Vorbis. It is intended for recording and live mixing
 workflows where the source is selected in a patchbay rather than tied to a
 particular microphone or audio interface.
 
+![PipeCast desktop interface, with Icecast connection settings and PipeWire routing options](docs/pipecast-interface.png)
+
 ## Build
 
 Requirements: CMake, a C++11 compiler, Qt 5 Widgets, pkg-config, PipeWire,
