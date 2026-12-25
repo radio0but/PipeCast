@@ -5,16 +5,14 @@ set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-find_package(Qt5Widgets REQUIRED)
 find_package(PkgConfig REQUIRED)
 find_package(Qt5 COMPONENTS Widgets REQUIRED)
 
 
-pkg_check_modules(PIPEWIRE REQUIRED libpipewire-0.3)
-pkg_check_modules(SHOUT REQUIRED shout)
-pkg_check_modules(OGG REQUIRED ogg)
-
-include_directories(${PIPEWIRE_INCLUDE_DIRS} ${SHOUT_INCLUDE_DIRS} ${OGG_INCLUDE_DIRS})
+pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
+pkg_check_modules(SHOUT REQUIRED IMPORTED_TARGET shout)
+pkg_check_modules(OGG REQUIRED IMPORTED_TARGET ogg)
+pkg_check_modules(VORBIS REQUIRED IMPORTED_TARGET vorbis vorbisenc)
 
 add_executable(IcecastStreamer
     main.cpp
@@ -24,4 +22,10 @@ add_executable(IcecastStreamer
     adaptive_buffer.cpp
 )
 
-target_link_libraries(IcecastStreamer vorbis vorbisenc Qt5::Widgets /usr/lib/libpipewire-0.3.so /usr/lib/libshout.so ${OGG_LIBRARIES})
+target_link_libraries(IcecastStreamer PRIVATE
+    Qt5::Widgets
+    PkgConfig::PIPEWIRE
+    PkgConfig::SHOUT
+    PkgConfig::OGG
+    PkgConfig::VORBIS
+)
